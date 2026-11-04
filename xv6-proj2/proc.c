@@ -476,6 +476,7 @@ yield(void)
 {
   acquire(&ptable.lock);  //DOC: yieldlock
   myproc()->state = RUNNABLE;
+  insert_ready_proc(myproc());
   sched();
   release(&ptable.lock);
 }
@@ -578,8 +579,11 @@ kill(int pid)
     if(p->pid == pid){
       p->killed = 1;
       // Wake process from sleep if necessary.
-      if(p->state == SLEEPING)
-        p->state = RUNNABLE;
+      if(p->state == SLEEPING){
+          p->state = RUNNABLE;
+          insert_ready_proc(p);
+      }
+        
       release(&ptable.lock);
       return 0;
     }
@@ -635,7 +639,14 @@ setnice(int pid, int nice)
   acquire(&ptable.lock);
   for( p = ptable.proc; p < &ptable.proc[NPROC]; p++){
     if(p->pid==pid){
+      if(p->state == RUNNABLE)
+        delete_ready_proc(p);
+
       p->priority = nice;
+
+      if(p->state == RUNNABLE)
+        insert_ready_proc(p);
+      
       release(&ptable.lock);
       return 0;
     }
