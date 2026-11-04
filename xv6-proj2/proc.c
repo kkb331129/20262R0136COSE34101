@@ -94,6 +94,28 @@ delete_ready_proc(struct proc *p){
 
 }
 
+void
+check_reschedule(void){
+  struct proc *running = myproc();
+
+  if(running == 0)
+    return;
+
+  acquire(&ptable.lock);
+
+  if(running->state == RUNNING){
+    if(ptable.ready_head != 0){
+      if(higher_priority(ptable.ready_head,running)){
+        running->state = RUNNABLE;
+        insert_ready_proc(running);
+        sched();
+      }
+    }
+  }
+
+  release(&ptable.lock);
+}
+
 
 void
 pinit(void)
