@@ -59,6 +59,42 @@ insert_ready_proc(struct proc *p){
 
 }
 
+static void
+delete_ready_proc(struct proc *p){
+  struct proc *cur;
+  struct proc *prev;
+
+  if(holding(&ptable.lock) == 0){
+    panic("delete_ready_proc lock");
+  } 
+
+  if(p-> isAlreadyInReadyQueue ==0)
+    panic("delete_ready_proc state");
+
+  cur = ptable.ready_head;
+  prev = 0;
+
+  while(1){
+    if (cur == 0 || cur == p){
+      break;
+    }
+    prev=cur;
+    cur = cur->nextproc;
+  }
+
+  if(cur ==0)
+    panic("delete_ready_proc missing");
+  if(prev ==0)
+    ptable.ready_head = cur-> nextproc;
+  else
+    prev->nextproc = cur->nextproc;
+
+  p->nextproc = 0;
+  p->isAlreadyInReadyQueue = 0;
+
+}
+
+
 void
 pinit(void)
 {
