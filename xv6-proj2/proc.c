@@ -10,6 +10,7 @@
 struct {
   struct spinlock lock;
   struct proc proc[NPROC];
+  struct proc *ready_head;
 } ptable;
 
 static struct proc *initproc;
@@ -19,6 +20,44 @@ extern void forkret(void);
 extern void trapret(void);
 
 static void wakeup1(void *chan);
+
+static int
+higher_priority(struct proc *a, struct proc *b){
+  return (a->priority != b->priority) ? (a->priority < b->priority) : (a->pid > b->pid);
+}
+
+static void
+insert_ready_proc(struct proc *p){
+  struct proc *cur;
+  struct proc *prev;
+
+  if(holding(&ptable.lock) == 0){
+    panic("insert_ready_proc lock");
+  } 
+
+  if(p->state != RUNNABLE || p-> isAlreadyInReadyQueue)
+    panic("insert_ready_proc state");
+
+  cur = ptable.ready_head;
+  prev = 0;
+
+  while(1){
+    if (cur == 0 || higher_priority(p,cur)){
+      break;
+    }
+    prev=cur;
+    cur = cur->nextproc;
+  }
+
+  p->nextproc = cur;
+  if(prev ==0)
+    ptable.ready_head = p;
+  else
+    prev->nextproc = p;
+
+  p->isAlreadyInReadyQueue = 1;
+
+}
 
 void
 pinit(void)
@@ -88,6 +127,8 @@ allocproc(void)
 found:
   p->state = EMBRYO;
   p->pid = nextpid++;
+  p->nextproc = 0;
+  p->isAlreadyInReadyQueue = 0;
 
   release(&ptable.lock);
 
