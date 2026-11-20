@@ -318,7 +318,6 @@ copyuvm(pde_t *pgdir, uint sz)
   pde_t *d;
   pte_t *pte;
   uint pa, i, flags;
-  char *mem;
 
   if((d = setupkvm()) == 0)
     return 0;
@@ -329,18 +328,59 @@ copyuvm(pde_t *pgdir, uint sz)
       panic("copyuvm: page not present");
     pa = PTE_ADDR(*pte);
     flags = PTE_FLAGS(*pte);
-    if((mem = kalloc()) == 0)
+    if(flags & PTE_W){
+      flags &= ~PTE_W;
+      if(flags & PTE_U)
+        flags |= PTE_COW;
+    }
+    if(mappages(d, (void*)i, PGSIZE, pa, flags) < 0)
       goto bad;
-    memmove(mem, (char*)P2V(pa), PGSIZE);
-    if(mappages(d, (void*)i, PGSIZE, V2P(mem), flags) < 0) {
-      kfree(mem);
-      goto bad;
+    inc_refcount(pa);
+  }
+
+  // Protect the parent only after all child mappings succeed.
+  for(i = 0; i < sz; i += PGSIZE){
+    pte = walkpgdir(pgdir, (void*)i, 0);
+    if(*pte & PTE_W){
+      *pte &= ~PTE_W;
+      if(*pte & PTE_U)
+        *pte |= PTE_COW;
     }
   }
+  lcr3(V2P(pgdir));
   return d;
 
 bad:
   freevm(d);
+  return 0;
+}
+
+// Resolve a writable user page shared by fork.
+static int
+cow_write(pte_t *pte)
+{
+  uint pa, flags, count;
+  char *mem;
+
+  if(pte == 0 ||
+     (*pte & (PTE_P | PTE_U | PTE_COW)) != (PTE_P | PTE_U | PTE_COW))
+    return -1;
+
+  pa = PTE_ADDR(*pte);
+  flags = (PTE_FLAGS(*pte) | PTE_W) & ~PTE_COW;
+  count = get_refcount(pa);
+  if(count == 0)
+    return -1;
+  if(count == 1){
+    *pte = pa | flags;
+    return 0;
+  }
+
+  if((mem = kalloc()) == 0)
+    return -1;
+  memmove(mem, P2V(pa), PGSIZE);
+  *pte = V2P(mem) | flags;
+  dec_refcount(pa);
   return 0;
 }
 
@@ -352,7 +392,7 @@ uva2ka(pde_t *pgdir, char *uva)
   pte_t *pte;
 
   pte = walkpgdir(pgdir, uva, 0);
-  if((*pte & PTE_P) == 0)
+  if(pte == 0 || (*pte & PTE_P) == 0)
     return 0;
   if((*pte & PTE_U) == 0)
     return 0;
@@ -367,10 +407,25 @@ copyout(pde_t *pgdir, uint va, void *p, uint len)
 {
   char *buf, *pa0;
   uint n, va0;
+  pte_t *pte;
+  struct proc *current;
 
   buf = (char*)p;
   while(len > 0){
+    if(va >= KERNBASE)
+      return -1;
     va0 = (uint)PGROUNDDOWN(va);
+    pte = walkpgdir(pgdir, (char*)va0, 0);
+    if(pte == 0)
+      return -1;
+    // The direct kernel mapping bypasses user write permissions.
+    if((*pte & PTE_W) == 0){
+      if(cow_write(pte) < 0)
+        return -1;
+      current = myproc();
+      if(current && current->pgdir == pgdir)
+        lcr3(V2P(pgdir));
+    }
     pa0 = uva2ka(pgdir, (char*)va0);
     if(pa0 == 0)
       return -1;
@@ -385,16 +440,18 @@ copyout(pde_t *pgdir, uint va, void *p, uint len)
   return 0;
 }
 
-void
+int
 page_fault(void)
 {
   uint va = rcr2();
-  if(va < 0) {
-    panic("Invalid access");
-    return;
-  }
-  
-  return;
+  struct proc *p = myproc();
+
+  if(p == 0 || va >= p->sz || va >= KERNBASE)
+    return -1;
+  if(cow_write(walkpgdir(p->pgdir, (void*)va, 0)) < 0)
+    return -1;
+  lcr3(V2P(p->pgdir));
+  return 0;
 }
 
 //PAGEBREAK!
